@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cmake -S . -B build -DCMAKE_CXX_FLAGS="-Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+      - name: Capture on loopback, then stop with Ctrl+C
+        run: |
+          sudo timeout --signal=INT 6 ./build/network_monitor lo --seconds 0 > log.txt &
+          sleep 2
+          ping -c 3 127.0.0.1
+          wait $! || true
+          tail -5 log.txt
+          grep -q "Dissected packet .*src=127.0.0.1" log.txt
+          grep -q "All threads stopped" log.txt

@@ -1,76 +1,79 @@
-# Network_Monitor
+# Network Monitor
 
-Overview
+A packet sniffer for Linux written in C++17 with raw sockets. It captures live
+traffic, dissects each packet layer by layer, filters packets by IP address and
+can replay the ones that match.
 
-This project implements a network monitoring system that continuously captures, filters, and replays packets using raw sockets. It demonstrates the use of custom stacks and queues to manage packet data and protocol parsing in real time.
+The stack and the queues are written from scratch instead of using the standard
+library, because this started as a data structures project.
 
-Features
+## How it works
 
-Continuous live packet capture from eth0.
+```
+            queue            queue           queue
+ capture  -------> dissect -------> filter -------> replay ---(3 failures)---> backup
+ (raw socket)      (stack)         (src, dst)      (raw socket)                (last try)
+```
 
-Layer dissection for Ethernet, IPv4, IPv6, TCP, and UDP.
+- Each stage runs in its own thread and hands packets on through a thread-safe
+  linked-list queue.
+- The dissector pushes one entry per layer onto a stack: Ethernet, then IPv4 or
+  IPv6, then TCP or UDP. Malformed headers are reported, never read past their end.
+- A packet that can't be sent is tried three times, then once more by the backup
+  stage before it is dropped.
+- After more than 5 oversized frames (over 1500 bytes), further oversized frames
+  are skipped.
 
-Filtering by source/destination IP.
+## Build
 
-Replay system with delay and retry (2 attempts).
+Needs Linux, CMake and a C++17 compiler.
 
-Graceful stop with Ctrl+C.
+```bash
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build    # the tests need neither root nor a network
+```
 
-Optional interactive commands (list, show <id>, exit).
+## Run
 
-Build Instructions
-g++ -pthread network_monitor.cpp -o network_monitor
+Raw sockets need root. Only capture on networks where you are allowed to.
 
+```bash
+sudo ./build/network_monitor eth0                       # monitor for 60 seconds
+sudo ./build/network_monitor eth0 --seconds 0           # monitor until Ctrl+C
+sudo ./build/network_monitor eth0 --src 192.168.1.10    # replay packets from this address
+```
 
-Root access is required for raw socket operations.
+| Option | Meaning |
+|---|---|
+| `--src IP`, `--dst IP` | Only keep packets from or to this address |
+| `--seconds N` | Stop after N seconds (default 60, 0 = until Ctrl+C) |
+| `--no-replay` | Only monitor, never send packets |
 
-Run Instructions
-sudo ./network_monitor eth0
+Replay needs `--src` or `--dst`. Without a filter it would send all captured
+traffic back onto the network. It is also off on loopback interfaces, where every
+replayed packet would be captured and replayed again.
 
+Example output:
 
-The program will:
+```
+[2026-01-10 14:30:18.123] Dissected packet ID=5 src=192.168.1.10 dst=192.168.1.1 layers=(3)
+[2026-01-10 14:30:18.134] Filtered packet ID=5 src=192.168.1.10 dst=192.168.1.1 size=1514 estimated_delay_ms=1.514
+[2026-01-10 14:30:18.156] Replayed packet ID=5 size=1514 delay_ms=1
+```
 
-Capture packets for 60 seconds (default).
+## Limits
 
-Display packet IDs, timestamps, IPs.
+- Linux only, because it uses `AF_PACKET` sockets.
+- IPv6 extension headers are not followed.
+- Frames sent by this machine are not captured, so that replayed packets are not
+  captured again.
 
-Dissect and filter continuously.
+## Layout
 
-Replay filtered packets.
-
-To Stop
-
-Press Ctrl + C at any time to stop all threads safely.
-
-Threads will exit gracefully, and resources will be released.
-
-To Modify Filter
-
-Edit these lines in main():
-
-std::string demo_src = "192.168.1.10";
-std::string demo_dst = "192.168.1.1";
-
-
-Leave empty ("") to match any address.
-
-Example Output
-=== Current Packet List ===
-ID: 5 | Time: 2025-10-23 14:30:18.123 | Src: 192.168.1.10 | Dst: 192.168.1.1 | Proto: TCP | Size: 1514
-
-Dissected Layers (Packet ID: 5)
-Ethernet -> IPv4 -> TCP
-
-Error Handling
-
-If replay fails, the packet is retried twice before being discarded.
-
-Oversized packets (>1500 bytes) are skipped if they exceed the allowed threshold.
-
-Notes
-
-The program requires root privileges.
-
-Works on Linux only (due to raw socket usage).
-
-The capture interface can be changed by command line argument.
+| Path | Contents |
+|---|---|
+| `src/containers.h` | Thread-safe `Stack` and `Queue` |
+| `src/packet.h` | `Packet` and the layer parsers |
+| `src/main.cpp` | Sockets, worker threads and command line |
+| `tests/packet_tests.cpp` | Tests with hand-made frames |
